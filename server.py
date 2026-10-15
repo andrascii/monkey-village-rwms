@@ -272,13 +272,28 @@ class Server(rwmanager_pb2_grpc.RwManager):
             base_url=self.__config.base_url, token=self.__config.token
         )
 
-    def _fail(self, context: grpc.aio.ServicerContext, operation: str, e: Exception):
+    def _fail(
+        self,
+        context: grpc.aio.ServicerContext,
+        operation: str,
+        e: Exception,
+        *,
+        not_found_expected: bool = False,
+    ):
         """
         Единообразно завершает RPC при ошибке: логирует, ставит gRPC-статус
         по map_exception_to_grpc_code и детали без секретов.
+
+        not_found_expected=True — для поисковых RPC (GetUserBy*): отсутствие
+        подписки в панели там штатный исход (по нему бот/сайт создают новую
+        подписку), поэтому NOT_FOUND пишется в INFO, а не в ERROR и не
+        поднимает алерты в Grafana. GRPC-статус при этом не меняется.
         """
         code = map_exception_to_grpc_code(e)
-        self.__logger.error("%s: %s: %r", operation, code.name, e)
+        if not_found_expected and code == grpc.StatusCode.NOT_FOUND:
+            self.__logger.info("%s: %s: %r", operation, code.name, e)
+        else:
+            self.__logger.error("%s: %s: %r", operation, code.name, e)
         context.set_code(code)
         context.set_details(f"{operation}: {e}")
 
@@ -289,7 +304,7 @@ class Server(rwmanager_pb2_grpc.RwManager):
             user = await self.__remnawave.users.get_user_by_uuid(request.uuid)
             return dto_to_proto_user(user)
         except Exception as e:
-            self._fail(context, "failed to get user by uuid", e)
+            self._fail(context, "failed to get user by uuid", e, not_found_expected=True)
             return proto.UserResponse()
 
     async def GetUserByUsername(
@@ -299,7 +314,7 @@ class Server(rwmanager_pb2_grpc.RwManager):
             user = await self.__remnawave.users.get_user_by_username(request.username)
             return dto_to_proto_user(user)
         except Exception as e:
-            self._fail(context, "failed to get user by username", e)
+            self._fail(context, "failed to get user by username", e, not_found_expected=True)
             return proto.UserResponse()
 
     async def GetUserById(
@@ -309,7 +324,7 @@ class Server(rwmanager_pb2_grpc.RwManager):
             user = await self.__remnawave.users.get_user_by_id(str(request.id))
             return dto_to_proto_user(user)
         except Exception as e:
-            self._fail(context, "failed to get user by id", e)
+            self._fail(context, "failed to get user by id", e, not_found_expected=True)
             return proto.UserResponse()
 
     async def AddUser(

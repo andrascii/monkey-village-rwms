@@ -107,6 +107,14 @@ UUID), панельный ключ нод. Создание/обновление
 компактно: `username`, `uuid`, `expire_at`, `status`. Отсутствие секретов
 в логах закреплено тестами `tests/test_add_update_user.py`.
 
+Уровни логов ошибок (2026-10): `NOT_FOUND` в поисковых RPC
+(`GetUserByUsername`, `GetUserById`, `GetUserByUuid`) пишется в `INFO`:
+отсутствие подписки там штатный исход, по нему бот и сайт создают новую
+подписку, и в Grafana такие строки не должны выглядеть как ERROR. Остальные
+ошибки поиска (`UNAVAILABLE`, `INTERNAL`) и `NOT_FOUND` в мутациях
+(`DeleteUser`, `UpdateUser` и др.) остаются `ERROR`. gRPC-статусы не
+менялись. Покрыто `tests/test_not_found_log_level.py`.
+
 ## Семантика AddUser
 
 `created_at` и `last_traffic_reset_at` передаются в панель только если
