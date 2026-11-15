@@ -223,3 +223,7 @@ By default, never:
 unless the task explicitly requires it.
 
 Existing active client configurations must remain functional.
+
+## Коммиты без подписи ИИ
+
+Коммиты и pull request'ы оформляй без указания, что их сделал ИИ (Claude, Codex или другой агент): никаких строк `Co-Authored-By: Claude …` / `Co-Authored-By: Codex …`, «Generated with Claude Code» и подобных подписей — ни в сообщении коммита, ни в описании PR, ни в авторе коммита.
