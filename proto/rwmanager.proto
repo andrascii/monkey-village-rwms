@@ -263,6 +263,13 @@ message GetHwidSettingsResponse {
   optional int64 fallback_device_limit = 2;
 }
 
+// short_uuid — идентификатор ссылки подписки (/sub/<short_uuid>). Секрет
+// подписки: в логи RWMS не попадает. Нужен кабинету сайта для входа по
+// ссылке подписки (GET /api/users/by-short-uuid/{shortUuid}).
+message GetUserByShortUuidRequest {
+  string short_uuid = 1;
+}
+
 service RwManager {
   rpc GetUserByUuid(GetUserByUuidRequest) returns (UserResponse) {}
   rpc GetUserByUsername(GetUserByUsernameRequest) returns (UserResponse) {}
@@ -297,4 +304,8 @@ service RwManager {
   // POST /api/users/{uuid}/actions/revoke панели. Ответ — обновлённый
   // пользователь с новым short_uuid и subscription_url.
   rpc RevokeUserSubscription(RevokeUserSubscriptionRequest) returns (UserResponse) {}
+
+  // Только чтение: пользователь по short_uuid ссылки подписки (вход в
+  // кабинет по ссылке подписки, ограниченная сессия на сайте).
+  rpc GetUserByShortUuid(GetUserByShortUuidRequest) returns (UserResponse) {}
 }

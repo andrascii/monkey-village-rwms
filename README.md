@@ -318,3 +318,24 @@ md5 ../monkey-village-*/proto/rwmanager_pb2.py             # у потребит
 (`GetUserById`, `GetUserHwidDevices` для алертов по подсетям) со своими
 `proto/rwmanager_pb2*.py` и `makepb.sh`; если пропустить его в цикле, его
 стабы разойдутся с остальными.
+
+## Пользователь по ссылке подписки (2026-11-18, перенос с острова: вход в кабинет по ссылке подписки)
+
+`GetUserByShortUuid(short_uuid)` → `UserResponse` — только чтение,
+`GET /api/users/by-short-uuid/{shortUuid}` панели. Нужен сайту: кнопка «i» в
+Happ (заголовок подписки `profile-web-page-url`) ведёт на
+`/login/sub/<short_uuid>/`, сайт находит по нему пользователя и открывает
+кабинет в ограниченной сессии. Формат проверяется до панели
+(`[A-Za-z0-9_-]{6,64}`, иначе `INVALID_ARGUMENT`); `short_uuid` — секрет
+подписки, в логах и gRPC-деталях маскируется до первых 3 символов
+(`mask_short_uuid`). `NOT_FOUND` пишется в INFO. Тесты —
+`tests/test_get_user_by_short_uuid.py`. RPC только добавлен в конец сервиса,
+номера полей не менялись — старые клиенты совместимы.
+
+
+## Логи httpx/httpcore (2026-11-18)
+
+`main.quiet_http_client_loggers()` после `setup_logger` поднимает логгеры `httpx` и `httpcore` до
+WARNING: на INFO они пишут полный URL каждого запроса к панели, в том числе
+`GET /api/users/by-short-uuid/<short_uuid>` — а short_uuid секрет подписки. Ошибки клиента (WARNING+)
+по-прежнему в логе. Тест — `tests/test_http_client_log_level.py`.

@@ -10,6 +10,17 @@ from common.setup_logger import setup_logger
 logger = logging.getLogger(__name__)
 
 
+# httpx/httpcore на INFO пишут полный URL каждого запроса к панели, в том
+# числе GET /api/users/by-short-uuid/<полный short_uuid> — а short_uuid
+# секрет подписки (перенос с острова 2026-11-18). Ошибки (WARNING+) остаются.
+HTTP_CLIENT_LOGGERS = ("httpx", "httpcore")
+
+
+def quiet_http_client_loggers() -> None:
+    for name in HTTP_CLIENT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 async def main(config: Config):
     try:
         listen_addr = f"[::]:{config.grpc_port}"
@@ -51,6 +62,7 @@ if __name__ == "__main__":
         log_level = logging.CRITICAL
 
     setup_logger(filename="rwms.log", level=log_level)
+    quiet_http_client_loggers()
 
     try:
         asyncio.run(main(config=config))

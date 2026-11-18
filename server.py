@@ -1,4 +1,5 @@
 import os
+import re
 import grpc
 import httpx
 import orjson
@@ -202,6 +203,16 @@ def dto_to_proto_user(user: UserResponseDto) -> proto.UserResponse:
 
 
 
+# Формат short_uuid ссылки подписки Remnawave: base64url-алфавит. Длину
+# держим свободной (панель позволяет задать свой), но разумной.
+SHORT_UUID_RE = re.compile(r"[A-Za-z0-9_-]{6,64}")
+
+
+def mask_short_uuid(short_uuid: str) -> str:
+    """short_uuid — секрет подписки: в лог только первые 3 символа."""
+    return (short_uuid[:3] + "…") if short_uuid else ""
+
+
 def map_exception_to_grpc_code(e: Exception) -> grpc.StatusCode:
     """
     Единый маппинг исключений SDK Remnawave / httpx в gRPC-статусы.
@@ -305,6 +316,31 @@ class Server(rwmanager_pb2_grpc.RwManager):
             return dto_to_proto_user(user)
         except Exception as e:
             self._fail(context, "failed to get user by uuid", e, not_found_expected=True)
+            return proto.UserResponse()
+
+    async def GetUserByShortUuid(
+        self, request: proto.GetUserByShortUuidRequest, context: grpc.aio.ServicerContext
+    ) -> proto.UserResponse:
+        """Только чтение: GET /api/users/by-short-uuid/{shortUuid}. short_uuid —
+        секрет подписки: в логах и gRPC-деталях он замаскирован."""
+        short_uuid = (request.short_uuid or "").strip()
+        operation = "failed to get user by short uuid"
+        if not SHORT_UUID_RE.fullmatch(short_uuid):
+            context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+            context.set_details(f"{operation}: invalid short_uuid")
+            return proto.UserResponse()
+        try:
+            user = await self.__remnawave.users.get_user_by_short_uuid(short_uuid)
+            return dto_to_proto_user(user)
+        except Exception as e:
+            code = map_exception_to_grpc_code(e)
+            text = repr(e).replace(short_uuid, mask_short_uuid(short_uuid))
+            if code == grpc.StatusCode.NOT_FOUND:
+                self.__logger.info("%s: %s: %s", operation, code.name, text)
+            else:
+                self.__logger.error("%s: %s: %s", operation, code.name, text)
+            context.set_code(code)
+            context.set_details(f"{operation}: {text}")
             return proto.UserResponse()
 
     async def GetUserByUsername(

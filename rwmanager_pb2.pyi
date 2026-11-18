@@ -409,3 +409,9 @@ class GetHwidSettingsResponse(_message.Message):
     enabled: bool
     fallback_device_limit: int
     def __init__(self, enabled: _Optional[bool] = ..., fallback_device_limit: _Optional[int] = ...) -> None: ...
+
+class GetUserByShortUuidRequest(_message.Message):
+    __slots__ = ("short_uuid",)
+    SHORT_UUID_FIELD_NUMBER: _ClassVar[int]
+    short_uuid: str
+    def __init__(self, short_uuid: _Optional[str] = ...) -> None: ...
