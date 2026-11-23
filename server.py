@@ -53,6 +53,9 @@ _CreateHwidResp.model_rebuild(force=True)
 
 # Формат дат, который принимают эндпоинты /api/bandwidth-stats/* панели
 STATS_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S.000Z"
+# GetUserDailyUsage: посуточная статистика пользователя (см. __user_usage_stats).
+USER_USAGE_DATE_FORMAT = "%Y-%m-%d"
+USER_USAGE_TOP_NODES = 20
 
 
 def from_proto_timestamp(ts: Timestamp) -> datetime:
@@ -250,6 +253,31 @@ def map_exception_to_grpc_code(e: Exception) -> grpc.StatusCode:
     if isinstance(e, (httpx.TransportError, httpx.TimeoutException)):
         return grpc.StatusCode.UNAVAILABLE
     return grpc.StatusCode.INTERNAL
+
+
+def user_daily_usage_to_proto(stats) -> proto.GetUserDailyUsageResponse:
+    """Ответ GET /api/bandwidth-stats/users/{id} → дни, сумма за день, ноды.
+
+    categories — даты, sparkline_data — трафик за каждую дату по всем нодам,
+    series — по ноде массив data той же длины. Ряд, длина которого не
+    совпадает с датами, пропускается: сдвинутые дни дали бы неверный отчёт.
+    """
+    data = getattr(stats, "root", stats)
+    dates = [str(d) for d in (getattr(data, "categories", None) or [])]
+    totals = [int(v) for v in (getattr(data, "sparkline_data", None) or [])]
+    response = proto.GetUserDailyUsageResponse()
+    if len(totals) != len(dates):
+        return response
+    response.dates.extend(dates)
+    response.daily_bytes.extend(totals)
+    for series in getattr(data, "series", None) or []:
+        values = [int(v) for v in (getattr(series, "data", None) or [])]
+        if len(values) != len(dates):
+            continue
+        response.nodes.append(
+            proto.UserNodeDailyUsage(node_name=str(series.name), daily_bytes=values)
+        )
+    return response
 
 
 def dto_to_proto_hwid_device(d) -> proto.HwidDevice:
@@ -906,3 +934,46 @@ class Server(rwmanager_pb2_grpc.RwManager):
         except Exception as e:
             self._fail(context, "failed to get node users usage", e)
             return proto.GetNodeUsersUsageResponse()
+
+    async def GetUserDailyUsage(
+        self,
+        request: proto.GetUserDailyUsageRequest,
+        context: grpc.aio.ServicerContext,
+    ) -> proto.GetUserDailyUsageResponse:
+        try:
+            start = request.start.ToDatetime()
+            end = request.end.ToDatetime()
+            self.__logger.info(
+                "get user daily usage: username=%s start=%s end=%s",
+                request.username,
+                start,
+                end,
+            )
+            # Панель 2.x: эндпоинт по uuid пользователя, поэтому сначала карточка.
+            user = await self.__remnawave.users.get_user_by_username(request.username)
+            stats = await self.__user_usage_stats(str(user.uuid), start, end)
+            return user_daily_usage_to_proto(stats)
+        except Exception as e:
+            self._fail(context, "failed to get user daily usage", e, not_found_expected=True)
+            return proto.GetUserDailyUsageResponse()
+
+    async def __user_usage_stats(self, user_uuid: str, start: datetime, end: datetime):
+        """GET /api/bandwidth-stats/users/{uuid}. Даты сначала как YYYY-MM-DD
+        (статистика посуточная, так их принимает панель 3.x); если панель
+        2.x отвергнет формат (ApiError), второй раз — ISO-datetime, как у
+        legacy-эндпоинтов (STATS_DATE_FORMAT)."""
+        stats_api = self.__remnawave.bandwidthstats
+        try:
+            return await stats_api.get_stats_user_usage(
+                uuid=user_uuid,
+                top_nodes_limit=USER_USAGE_TOP_NODES,
+                start=start.strftime(USER_USAGE_DATE_FORMAT),
+                end=end.strftime(USER_USAGE_DATE_FORMAT),
+            )
+        except ApiError:
+            return await stats_api.get_stats_user_usage(
+                uuid=user_uuid,
+                top_nodes_limit=USER_USAGE_TOP_NODES,
+                start=start.strftime(STATS_DATE_FORMAT),
+                end=end.strftime(STATS_DATE_FORMAT),
+            )

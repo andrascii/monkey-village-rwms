@@ -119,6 +119,11 @@ class RwManagerStub:
                 request_serializer=rwmanager__pb2.GetUserByShortUuidRequest.SerializeToString,
                 response_deserializer=rwmanager__pb2.UserResponse.FromString,
                 _registered_method=True)
+        self.GetUserDailyUsage = channel.unary_unary(
+                '/rwmanager.RwManager/GetUserDailyUsage',
+                request_serializer=rwmanager__pb2.GetUserDailyUsageRequest.SerializeToString,
+                response_deserializer=rwmanager__pb2.GetUserDailyUsageResponse.FromString,
+                _registered_method=True)
 
 
 class RwManagerServicer:
@@ -239,6 +244,13 @@ class RwManagerServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetUserDailyUsage(self, request, context):
+        """Только чтение: трафик одной подписки по дням и нодам (отчёт ip-guard).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_RwManagerServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -326,6 +338,11 @@ def add_RwManagerServicer_to_server(servicer, server):
                     servicer.GetUserByShortUuid,
                     request_deserializer=rwmanager__pb2.GetUserByShortUuidRequest.FromString,
                     response_serializer=rwmanager__pb2.UserResponse.SerializeToString,
+            ),
+            'GetUserDailyUsage': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetUserDailyUsage,
+                    request_deserializer=rwmanager__pb2.GetUserDailyUsageRequest.FromString,
+                    response_serializer=rwmanager__pb2.GetUserDailyUsageResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -787,6 +804,33 @@ class RwManager:
             '/rwmanager.RwManager/GetUserByShortUuid',
             rwmanager__pb2.GetUserByShortUuidRequest.SerializeToString,
             rwmanager__pb2.UserResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetUserDailyUsage(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/rwmanager.RwManager/GetUserDailyUsage',
+            rwmanager__pb2.GetUserDailyUsageRequest.SerializeToString,
+            rwmanager__pb2.GetUserDailyUsageResponse.FromString,
             options,
             channel_credentials,
             insecure,

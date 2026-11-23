@@ -326,6 +326,34 @@ class GetNodeUsersUsageResponse(_message.Message):
     items: _containers.RepeatedCompositeFieldContainer[NodeUserUsage]
     def __init__(self, items: _Optional[_Iterable[_Union[NodeUserUsage, _Mapping]]] = ...) -> None: ...
 
+class GetUserDailyUsageRequest(_message.Message):
+    __slots__ = ("username", "start", "end")
+    USERNAME_FIELD_NUMBER: _ClassVar[int]
+    START_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    username: str
+    start: _timestamp_pb2.Timestamp
+    end: _timestamp_pb2.Timestamp
+    def __init__(self, username: _Optional[str] = ..., start: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., end: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class UserNodeDailyUsage(_message.Message):
+    __slots__ = ("node_name", "daily_bytes")
+    NODE_NAME_FIELD_NUMBER: _ClassVar[int]
+    DAILY_BYTES_FIELD_NUMBER: _ClassVar[int]
+    node_name: str
+    daily_bytes: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, node_name: _Optional[str] = ..., daily_bytes: _Optional[_Iterable[int]] = ...) -> None: ...
+
+class GetUserDailyUsageResponse(_message.Message):
+    __slots__ = ("dates", "daily_bytes", "nodes")
+    DATES_FIELD_NUMBER: _ClassVar[int]
+    DAILY_BYTES_FIELD_NUMBER: _ClassVar[int]
+    NODES_FIELD_NUMBER: _ClassVar[int]
+    dates: _containers.RepeatedScalarFieldContainer[str]
+    daily_bytes: _containers.RepeatedScalarFieldContainer[int]
+    nodes: _containers.RepeatedCompositeFieldContainer[UserNodeDailyUsage]
+    def __init__(self, dates: _Optional[_Iterable[str]] = ..., daily_bytes: _Optional[_Iterable[int]] = ..., nodes: _Optional[_Iterable[_Union[UserNodeDailyUsage, _Mapping]]] = ...) -> None: ...
+
 class GetNodeSecretResponse(_message.Message):
     __slots__ = ("secret_key",)
     SECRET_KEY_FIELD_NUMBER: _ClassVar[int]
