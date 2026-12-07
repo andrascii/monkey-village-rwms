@@ -116,6 +116,13 @@ UUID), панельный ключ нод. Создание/обновление
 компактно: `username`, `uuid`, `expire_at`, `status`. Отсутствие секретов
 в логах закреплено тестами `tests/test_add_update_user.py`.
 
+Ошибки разбора pydantic (2026-12, перенос с острова) пишутся без значений
+полей: в лог и в детали ответа уходит только `validation_summary(e)` — поля и
+типы ошибок (pydantic кладёт `input_value` в текст ошибки, а в AddUser могут
+быть ключи подписки из архива). То же в общем `_fail` (`safe_error_text`):
+ошибка разбора ОТВЕТА панели SDK (там `shortUuid`, пароли) больше не попадает
+в лог и gRPC-детали целиком. Остальные исключения — как раньше (`repr`).
+
 Уровни логов ошибок (2026-10): `NOT_FOUND` в поисковых RPC
 (`GetUserByUsername`, `GetUserById`, `GetUserByUuid`) пишется в `INFO`:
 отсутствие подписки там штатный исход, по нему бот и сайт создают новую
@@ -155,6 +162,12 @@ camelCase-kwarg `hwidDeviceLimit` pydantic молча игнорировал (у
 `NO_RESET` (значение 0 в proto3, совпадает с дефолтом DTO SDK) — это
 прежнее поведение, оно сохранено намеренно.
 
+`short_uuid`, `vless_uuid`, `trojan_password`, `ss_password` (поля 14–17) —
+восстановление подписки из архива с прежними ссылкой и ключами,
+`external_squad_uuid` (18) — внешний отряд при создании. Подробнее — в разделе
+«Бесплатный тариф». Пустая строка в любом из них = «не задано» (`_non_empty`):
+в панель поле не уходит.
+
 ## Семантика UpdateUser
 
 Опциональные скалярные поля (`status`, `email`, `expire_at`, `telegram_id`,
@@ -178,6 +191,10 @@ traffic_limit_strategy=NO_RESET, status=ACTIVE)` без `active_internal_squads`
 трактуется как «сквады не менять» (поле исключается из PATCH). Стереть все
 сквады подписки через UpdateUser нельзя. Это защищает от случайного сброса
 сквадов вызовами, которые продлевают подписку и сквады не передают.
+
+`external_squad_uuid` (поле 13) — смена внешнего отряда панели (бесплатный
+тариф ↔ платный). Не задан или пустая строка — в PATCH не попадает, отряд не
+меняется. Невалидный uuid — `INVALID_ARGUMENT` до панели.
 
 ## Тесты
 
@@ -211,8 +228,8 @@ SSH_HOST=other-alias ./deploy.sh   # деплой на другой SSH-алиа
 `int64`); поведение покрыто тестами `tests/test_dto_to_proto_user.py`,
 которые проходят и на SDK 2.7.1, и на 2.8.0. Остальные используемые методы
 SDK (`get_user_by_uuid`, `get_user_by_username`, `create_user`,
-`delete_user`, `update_user`, `get_all_users`, `get_inbounds`) между
-версиями не менялись, gRPC-контракт rwms не затронут — потребители (bot,
+`delete_user`, `update_user`, `get_all_users`, `get_inbounds`, а с 2026-12 и
+`reset_user_traffic`) между версиями не менялись, gRPC-контракт rwms не затронут — потребители (bot,
 website, payment, user-notify, rw-cleaner) обновлений не требуют.
 
 Миграция БД панели в 2.8.0 необратима, поэтому бэкап перед обновлением
@@ -348,3 +365,92 @@ Happ (заголовок подписки `profile-web-page-url`) ведёт н�
 WARNING: на INFO они пишут полный URL каждого запроса к панели, в том числе
 `GET /api/users/by-short-uuid/<short_uuid>` — а short_uuid секрет подписки. Ошибки клиента (WARNING+)
 по-прежнему в логе. Тест — `tests/test_http_client_log_level.py`.
+
+## Бесплатный тариф: StreamUsers, ResetUserTraffic, восстановление подписки (2026-12, перенос с острова)
+
+Перенос коммита острова f57fa44 на SDK 2.7.1 (пин не менялся). proto только
+дополнен — номера и имена существующих полей и RPC не менялись, старые клиенты
+совместимы; вызов старого RWMS новым клиентом даёт `UNIMPLEMENTED`. После
+выката стабы перегенерировать у потребителей (см. «Перегенерация стабов»
+выше); пока потребитель новые RPC не вызывает, перегенерация ему не нужна.
+
+Изменения proto (совпадают с островом):
+
+- `UserResponse` += `tag = 30`, `external_squad_uuid = 31` (оба `optional`).
+- `AddUserRequest` += `short_uuid = 14`, `vless_uuid = 15`,
+  `trojan_password = 16`, `ss_password = 17`, `external_squad_uuid = 18`.
+- `UpdateUserRequest` += `external_squad_uuid = 13`.
+- `StreamUsersRequest` / `StreamUsersReply`, `ResetUserTrafficRequest`.
+- RPC `StreamUsers`, `ResetUserTraffic`.
+
+Новые RPC:
+
+- `StreamUsers(size, cursor?, status?, tag?, external_squad_uuid?)` →
+  `{users, next_cursor?, has_more}` — пользователи по курсору (keyset по
+  числовому id панели) с фильтрами. Следующая страница — с
+  `cursor = next_cursor`, пока `has_more`; на последней странице
+  `next_cursor` не задан. `size` до 1000, `0` — 250; больше 1000 или
+  отрицательный — `INVALID_ARGUMENT`. `status` — optional: ACTIVE = 0
+  отличается от «не задано» через `HasField`. `external_squad_uuid` — пустая
+  строка = «не задано», невалидный uuid — `INVALID_ARGUMENT`. `tag` —
+  точное совпадение. Нужен user-notify (только активные вместо полного
+  перебора) и rw-cleaner (по статусу / внешнему отряду).
+- `ResetUserTraffic(uuid)` → `UserResponse` —
+  `POST /api/users/{uuid}/actions/reset-traffic` (SDK 2.7.1
+  `users.reset_user_traffic(uuid)`; на острове, панель 3.x, — по числовому
+  id): использованный трафик обнуляется, LIMITED снова ACTIVE; срок, отряды,
+  лимит и ключи не меняются. Вызывается при переходе на бесплатный тариф
+  (его месячный лимит начинается с нуля, а не с трафика пробного / платного
+  срока). Пустой `uuid` — `INVALID_ARGUMENT`, 404 — `NOT_FOUND`, остальное —
+  `_fail`. В лог — uuid, username и статус, без ссылок и ключей.
+
+Восстановление подписки и внешний отряд: `AddUser` с `short_uuid`,
+`vless_uuid`, `trojan_password`, `ss_password` создаёт пользователя с теми же
+ссылкой и ключами (восстановление из архива rw-cleaner — установленные у
+клиента конфиги продолжают работать); не заданы — панель генерирует новые, как
+раньше. В лог пишется только `restored_credentials=True/False`, значения —
+никогда. `AddUser` / `UpdateUser` с `external_squad_uuid` ставят внешний
+отряд. `UserResponse` несёт `tag` и `external_squad_uuid`. Все эти поля SDK
+2.7.1 уже знает (`CreateUserRequestDto`, `UpdateUserRequestDto`,
+`UserResponseDto`).
+
+### Как StreamUsers работает на панели 2.x
+
+На острове StreamUsers проксирует `GET /api/users/stream` панели 3.x с
+фильтрами. У нашей панели (2.7.4 по снимку сервера в devops) этого
+эндпоинта нет, в 2.8.0 он появился, но без фильтров (только `size` и
+`cursor`), а SDK 2.7.1 его не оборачивает. Поэтому RWMS собирает страницу сам:
+
+1. Читает всех пользователей панели через `GET /api/users`
+   (`users.get_all_users(start, size)` — тот же вызов, что у `GetAllUsers`)
+   страницами по 1000, пока не наберёт `total`. Если между запросами страниц
+   создали пользователя, offset сдвигается и пользователь с края страницы
+   приходит дважды — повтор отбрасывается по id. Ошибка любой страницы —
+   ошибка всего вызова (`UNAVAILABLE` / `INTERNAL`), неполный список не
+   отдаётся: потребители по ошибке откатываются на полный перебор.
+2. Фильтрует по статусу / тегу / внешнему отряду, берёт `id > cursor`,
+   сортирует по id и отдаёт первые `size` (`stream_page`).
+
+Почему не сырой запрос к панели: `/api/users/stream` на 2.7.4 нет, а
+фильтры и сортировка `GET /api/users` (`filters` / `sorting` в формате
+tanstack-таблицы UI панели) не входят в SDK и держались бы на внутреннем
+формате панели; при его смене фильтр молча перестал бы работать. Чтение
+целиком работает на любой версии 2.x и не зависит от порядка, в котором
+панель отдаёт пользователей.
+
+Контракт тот же, что на острове: курсор — id, поэтому смена статуса или
+новые пользователи между вызовами следующую страницу не сдвигают (тест
+`test_status_change_between_pages_does_not_skip_users`).
+
+Цена: каждый вызов читает всю панель — `ceil(всего / 1000)` запросов
+`GET /api/users`, а полный проход потока из M подходящих пользователей —
+`ceil(M / size)` таких вызовов. Потребителям — `size=1000`. В лог на каждый
+вызов — строка `stream users: ... panel_users=N returned=K has_more=...`
+(без ссылок и ключей): по ней видно, сколько пользователей прочитано.
+После перехода на панель и SDK 2.8.x можно читать от курсора через
+`users.get_users_stream(size, cursor)` (keyset без фильтров) и фильтровать
+здесь же — контракт RPC при этом не меняется. Тесты проходят и на SDK 2.8.0.
+
+Тесты: `tests/test_stream_users.py`, `tests/test_reset_user_traffic.py`,
+`tests/test_add_update_user.py` (восстановление, внешний отряд, ошибки
+разбора без значений).

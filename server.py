@@ -57,6 +57,13 @@ STATS_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S.000Z"
 USER_USAGE_DATE_FORMAT = "%Y-%m-%d"
 USER_USAGE_TOP_NODES = 20
 
+# StreamUsers: размер страницы — как у /api/users/stream панели 3.x (на
+# острове): не больше 1000, 0 — 250.
+STREAM_MAX_SIZE = 1000
+STREAM_DEFAULT_SIZE = 250
+# GET /api/users панели 2.x отдаёт не больше 1000 пользователей за запрос.
+PANEL_PAGE_SIZE = 1000
+
 
 def from_proto_timestamp(ts: Timestamp) -> datetime:
     return ts.ToDatetime()
@@ -145,6 +152,71 @@ def dto_to_proto_happ(h: HappCrypto) -> proto.HappCrypto:
     return proto.HappCrypto(crypto_link=h.crypto_link)
 
 
+def validation_summary(error: ValidationError) -> str:
+    """Поля и типы ошибок pydantic без значений (input_value может быть
+    паролем подписки)."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item.get('loc', ()))}: {item.get('type')}"
+        for item in error.errors(include_input=False, include_url=False)
+    )
+
+
+def safe_error_text(error: Exception) -> str:
+    """Текст ошибки для лога и gRPC-деталей без значений полей: ошибка разбора
+    pydantic (запроса или ОТВЕТА панели — там ключи подписки, short_uuid)
+    сводится к полям и типам ошибок. Остальные исключения — как раньше (repr)."""
+    if isinstance(error, ValidationError):
+        return f"{type(error).__name__}: {validation_summary(error)}"
+    return repr(error)
+
+
+def _non_empty(request, field: str):
+    """Значение optional-строки запроса или None: и не заданное, и пустое поле
+    в панель не уходят (пустой short_uuid / внешний отряд панель приняла бы
+    как значение)."""
+    if not request.HasField(field):
+        return None
+    value = getattr(request, field)
+    return value or None
+
+
+PROTO_TO_SDK_USER_STATUS = {
+    proto.UserStatus.ACTIVE: UserStatus.ACTIVE,
+    proto.UserStatus.DISABLED: UserStatus.DISABLED,
+    proto.UserStatus.LIMITED: UserStatus.LIMITED,
+    proto.UserStatus.EXPIRED: UserStatus.EXPIRED,
+}
+
+
+def stream_page(
+    users: list[UserResponseDto],
+    *,
+    size: int,
+    cursor: int | None,
+    status: UserStatus | None,
+    tag: str | None,
+    external_squad_uuid: _UUID | None,
+) -> tuple[list[UserResponseDto], bool]:
+    """Страница StreamUsers из полного списка панели: подходящие под фильтры
+    пользователи с id > cursor по возрастанию id, не больше size. Второе
+    значение — есть ли подходящие после страницы (has_more)."""
+    matched = sorted(
+        (
+            user
+            for user in users
+            if (cursor is None or user.id > cursor)
+            and (status is None or user.status == status)
+            and (tag is None or user.tag == tag)
+            and (
+                external_squad_uuid is None
+                or user.external_squad_uuid == external_squad_uuid
+            )
+        ),
+        key=lambda user: user.id,
+    )
+    return matched[:size], len(matched) > size
+
+
 def dto_to_proto_user(user: UserResponseDto) -> proto.UserResponse:
     """
     Converts a UserResponseDto to a UserResponse protobuf message.
@@ -201,6 +273,11 @@ def dto_to_proto_user(user: UserResponseDto) -> proto.UserResponse:
         response.traffic_limit_strategy = RemnawaveTrafficLimitStrategyToProto(
             user.traffic_limit_strategy
         )
+
+    if user.tag:
+        response.tag = user.tag
+    if user.external_squad_uuid:
+        response.external_squad_uuid = str(user.external_squad_uuid)
 
     return response
 
@@ -329,12 +406,15 @@ class Server(rwmanager_pb2_grpc.RwManager):
         поднимает алерты в Grafana. GRPC-статус при этом не меняется.
         """
         code = map_exception_to_grpc_code(e)
+        # Ошибка разбора ответа панели SDK (pydantic) несёт значения полей —
+        # shortUuid, пароли: в лог и детали только поля и типы ошибок.
+        text = safe_error_text(e)
         if not_found_expected and code == grpc.StatusCode.NOT_FOUND:
-            self.__logger.info("%s: %s: %r", operation, code.name, e)
+            self.__logger.info("%s: %s: %s", operation, code.name, text)
         else:
-            self.__logger.error("%s: %s: %r", operation, code.name, e)
+            self.__logger.error("%s: %s: %s", operation, code.name, text)
         context.set_code(code)
-        context.set_details(f"{operation}: {e}")
+        context.set_details(f"{operation}: {text}")
 
     async def GetUserByUuid(
         self, request: proto.GetUserByUuidRequest, context: grpc.aio.ServicerContext
@@ -486,6 +566,13 @@ class Server(rwmanager_pb2_grpc.RwManager):
                         else None
                     ),
                     active_internal_squads=list(request.active_internal_squads),
+                    # Восстановление из архива: та же ссылка и те же ключи.
+                    # Не заданы — панель генерирует новые, как раньше.
+                    short_uuid=_non_empty(request, "short_uuid"),
+                    vless_uuid=_non_empty(request, "vless_uuid"),
+                    trojan_password=_non_empty(request, "trojan_password"),
+                    ss_password=_non_empty(request, "ss_password"),
+                    external_squad_uuid=_non_empty(request, "external_squad_uuid"),
                 )
             except ValidationError as e:
                 # Запрос собран вызывающим кодом неверно (например, email не
@@ -495,24 +582,33 @@ class Server(rwmanager_pb2_grpc.RwManager):
                 # Ветка стоит только вокруг сборки DTO ЗАПРОСА: SDK валидирует
                 # через pydantic и ОТВЕТЫ панели, а там та же ошибка означала бы
                 # уже применённую мутацию — её хоронить нельзя.
-                self.__logger.error("add user request is invalid: %r", e)
+                # Без значений полей: pydantic кладёт input_value в текст ошибки,
+                # а в запросе могут быть ключи подписки (восстановление из архива).
+                self.__logger.error(
+                    "add user request is invalid: %s", validation_summary(e)
+                )
                 context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
-                context.set_details(f"add user request is invalid: {e}")
+                context.set_details(
+                    f"add user request is invalid: {validation_summary(e)}"
+                )
                 return proto.UserResponse()
 
             created_user = await self.__remnawave.users.create_user(create_dto)
 
             # Полный дамп юзера в лог запрещён: он содержит trojanPassword,
-            # ssPassword и vlessUuid — рабочие ключи подписки.
+            # ssPassword и vlessUuid — рабочие ключи подписки. Пишем только
+            # факт восстановления прежней ссылки, без значений.
             self.__logger.info(
                 "user created: username=%s uuid=%s expire_at=%s status=%s "
-                "traffic_limit_bytes=%s traffic_limit_strategy=%s",
+                "traffic_limit_bytes=%s traffic_limit_strategy=%s "
+                "restored_credentials=%s",
                 created_user.username,
                 created_user.uuid,
                 created_user.expire_at,
                 created_user.status,
                 created_user.traffic_limit_bytes,
                 created_user.traffic_limit_strategy,
+                _non_empty(request, "short_uuid") is not None,
             )
             return dto_to_proto_user(created_user)
         except Exception as e:
@@ -630,6 +726,9 @@ class Server(rwmanager_pb2_grpc.RwManager):
                         if request.active_internal_squads
                         else None
                     ),
+                    # Внешний отряд (бесплатный тариф ↔ платный). Не задан или
+                    # пустой — поле не уходит в PATCH, отряд не меняется.
+                    external_squad_uuid=_non_empty(request, "external_squad_uuid"),
                 )
             except ValidationError as e:
                 # Запрос собран вызывающим кодом неверно (например, email не
@@ -639,9 +738,14 @@ class Server(rwmanager_pb2_grpc.RwManager):
                 # Ветка стоит только вокруг сборки DTO ЗАПРОСА: SDK валидирует
                 # через pydantic и ОТВЕТЫ панели, а там та же ошибка означала бы
                 # уже применённую мутацию — её хоронить нельзя.
-                self.__logger.error("update user request is invalid: %r", e)
+                # Без значений полей: pydantic кладёт input_value в текст ошибки.
+                self.__logger.error(
+                    "update user request is invalid: %s", validation_summary(e)
+                )
                 context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
-                context.set_details(f"update user request is invalid: {e}")
+                context.set_details(
+                    f"update user request is invalid: {validation_summary(e)}"
+                )
                 return proto.UserResponse()
 
             updated_user = await self.__remnawave.users.update_user(update_dto)
@@ -681,6 +785,92 @@ class Server(rwmanager_pb2_grpc.RwManager):
         except Exception as e:
             self._fail(context, "failed to get all users", e)
             return proto.GetAllUsersReply()
+
+    async def StreamUsers(
+        self, request: proto.StreamUsersRequest, context: grpc.aio.ServicerContext
+    ) -> proto.StreamUsersReply:
+        """Страница пользователей по курсору (keyset по id): только с нужным
+        статусом / тегом / внешним отрядом. Следующая страница — с
+        cursor=next_cursor, пока has_more.
+
+        Контракт тот же, что на острове, но у панели 2.x нет
+        GET /api/users/stream (в 2.8 он появился, но без фильтров), а SDK
+        2.7.1 его не оборачивает. Поэтому каждый вызов читает всех
+        пользователей панели через GET /api/users (как GetAllUsers, страницами
+        по 1000), фильтрует и сортирует по id здесь (stream_page). Курсор —
+        id, поэтому смена статуса или новые пользователи между вызовами
+        следующую страницу не сдвигают."""
+        status = None
+        if request.HasField("status"):
+            status = PROTO_TO_SDK_USER_STATUS.get(request.status)
+            if status is None:
+                context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+                context.set_details(f"invalid user status: {request.status}")
+                return proto.StreamUsersReply()
+        if request.size < 0 or request.size > STREAM_MAX_SIZE:
+            context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+            context.set_details(f"invalid page size: {request.size}")
+            return proto.StreamUsersReply()
+        external_squad_uuid = _non_empty(request, "external_squad_uuid")
+        if external_squad_uuid is not None:
+            try:
+                external_squad_uuid = _UUID(external_squad_uuid)
+            except ValueError:
+                context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+                context.set_details("invalid external_squad_uuid")
+                return proto.StreamUsersReply()
+        size = request.size or STREAM_DEFAULT_SIZE
+        cursor = request.cursor if request.HasField("cursor") else None
+        tag = request.tag if request.HasField("tag") else None
+
+        try:
+            users = await self.__all_panel_users()
+            page, has_more = stream_page(
+                users,
+                size=size,
+                cursor=cursor,
+                status=status,
+                tag=tag,
+                external_squad_uuid=external_squad_uuid,
+            )
+            response = proto.StreamUsersReply(has_more=has_more)
+            if has_more:
+                response.next_cursor = int(page[-1].id)
+            response.users.extend(dto_to_proto_user(user) for user in page)
+            self.__logger.info(
+                "stream users: size=%s cursor=%s status=%s tag=%s "
+                "external_squad=%s panel_users=%s returned=%s has_more=%s",
+                size,
+                cursor,
+                status,
+                tag,
+                external_squad_uuid,
+                len(users),
+                len(page),
+                has_more,
+            )
+            return response
+        except Exception as e:  # noqa: BLE001 - любой сбой → gRPC-статус через _fail
+            self._fail(context, "failed to stream users", e)
+            return proto.StreamUsersReply()
+
+    async def __all_panel_users(self) -> list[UserResponseDto]:
+        """Все пользователи панели: GET /api/users страницами по PANEL_PAGE_SIZE
+        (offset). Если между запросами страниц создали пользователя, offset
+        сдвигается и пользователь с края страницы приходит дважды — повтор по
+        id отбрасывается. Ошибка любой страницы — исключение, а не неполный
+        список."""
+        by_id: dict[int, UserResponseDto] = {}
+        start = 0
+        while True:
+            page = await self.__remnawave.users.get_all_users(
+                start=start, size=PANEL_PAGE_SIZE
+            )
+            for user in page.users:
+                by_id[user.id] = user
+            start += len(page.users)
+            if not page.users or start >= page.total:
+                return list(by_id.values())
 
     async def GetInbounds(
         self, request: proto.Empty, context: grpc.aio.ServicerContext
@@ -812,6 +1002,32 @@ class Server(rwmanager_pb2_grpc.RwManager):
             return dto_to_proto_user(user)
         except Exception as e:
             self._fail(context, f"failed to revoke subscription {request.uuid}", e)
+            return proto.UserResponse()
+
+    async def ResetUserTraffic(
+        self,
+        request: proto.ResetUserTrafficRequest,
+        context: grpc.aio.ServicerContext,
+    ) -> proto.UserResponse:
+        """Сброс использованного трафика (переход на бесплатный тариф):
+        POST /api/users/{uuid}/actions/reset-traffic панели. Срок, статус
+        (кроме LIMITED → ACTIVE), отряды, лимит и ключи панель не меняет.
+        Логируем uuid, username и статус — без ссылок и ключей."""
+        if not request.uuid:
+            context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+            context.set_details("uuid is required")
+            return proto.UserResponse()
+        try:
+            user = await self.__remnawave.users.reset_user_traffic(request.uuid)
+            self.__logger.info(
+                "user traffic reset: uuid=%s username=%s status=%s",
+                request.uuid,
+                user.username,
+                user.status,
+            )
+            return dto_to_proto_user(user)
+        except Exception as e:  # noqa: BLE001 - любой сбой → gRPC-статус через _fail
+            self._fail(context, f"failed to reset traffic of {request.uuid}", e)
             return proto.UserResponse()
 
     async def GetHwidSettings(

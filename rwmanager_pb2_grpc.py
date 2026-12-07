@@ -64,6 +64,11 @@ class RwManagerStub:
                 request_serializer=rwmanager__pb2.GetAllUsersRequest.SerializeToString,
                 response_deserializer=rwmanager__pb2.GetAllUsersReply.FromString,
                 _registered_method=True)
+        self.StreamUsers = channel.unary_unary(
+                '/rwmanager.RwManager/StreamUsers',
+                request_serializer=rwmanager__pb2.StreamUsersRequest.SerializeToString,
+                response_deserializer=rwmanager__pb2.StreamUsersReply.FromString,
+                _registered_method=True)
         self.DeleteUser = channel.unary_unary(
                 '/rwmanager.RwManager/DeleteUser',
                 request_serializer=rwmanager__pb2.DeleteUserRequest.SerializeToString,
@@ -114,6 +119,11 @@ class RwManagerStub:
                 request_serializer=rwmanager__pb2.RevokeUserSubscriptionRequest.SerializeToString,
                 response_deserializer=rwmanager__pb2.UserResponse.FromString,
                 _registered_method=True)
+        self.ResetUserTraffic = channel.unary_unary(
+                '/rwmanager.RwManager/ResetUserTraffic',
+                request_serializer=rwmanager__pb2.ResetUserTrafficRequest.SerializeToString,
+                response_deserializer=rwmanager__pb2.UserResponse.FromString,
+                _registered_method=True)
         self.GetUserByShortUuid = channel.unary_unary(
                 '/rwmanager.RwManager/GetUserByShortUuid',
                 request_serializer=rwmanager__pb2.GetUserByShortUuidRequest.SerializeToString,
@@ -160,6 +170,12 @@ class RwManagerServicer:
         raise NotImplementedError('Method not implemented!')
 
     def GetAllUsers(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StreamUsers(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -236,6 +252,12 @@ class RwManagerServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ResetUserTraffic(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def GetUserByShortUuid(self, request, context):
         """Только чтение: пользователь по short_uuid ссылки подписки (вход в
         кабинет по ссылке подписки, ограниченная сессия на сайте).
@@ -283,6 +305,11 @@ def add_RwManagerServicer_to_server(servicer, server):
                     servicer.GetAllUsers,
                     request_deserializer=rwmanager__pb2.GetAllUsersRequest.FromString,
                     response_serializer=rwmanager__pb2.GetAllUsersReply.SerializeToString,
+            ),
+            'StreamUsers': grpc.unary_unary_rpc_method_handler(
+                    servicer.StreamUsers,
+                    request_deserializer=rwmanager__pb2.StreamUsersRequest.FromString,
+                    response_serializer=rwmanager__pb2.StreamUsersReply.SerializeToString,
             ),
             'DeleteUser': grpc.unary_unary_rpc_method_handler(
                     servicer.DeleteUser,
@@ -332,6 +359,11 @@ def add_RwManagerServicer_to_server(servicer, server):
             'RevokeUserSubscription': grpc.unary_unary_rpc_method_handler(
                     servicer.RevokeUserSubscription,
                     request_deserializer=rwmanager__pb2.RevokeUserSubscriptionRequest.FromString,
+                    response_serializer=rwmanager__pb2.UserResponse.SerializeToString,
+            ),
+            'ResetUserTraffic': grpc.unary_unary_rpc_method_handler(
+                    servicer.ResetUserTraffic,
+                    request_deserializer=rwmanager__pb2.ResetUserTrafficRequest.FromString,
                     response_serializer=rwmanager__pb2.UserResponse.SerializeToString,
             ),
             'GetUserByShortUuid': grpc.unary_unary_rpc_method_handler(
@@ -507,6 +539,33 @@ class RwManager:
             '/rwmanager.RwManager/GetAllUsers',
             rwmanager__pb2.GetAllUsersRequest.SerializeToString,
             rwmanager__pb2.GetAllUsersReply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StreamUsers(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/rwmanager.RwManager/StreamUsers',
+            rwmanager__pb2.StreamUsersRequest.SerializeToString,
+            rwmanager__pb2.StreamUsersReply.FromString,
             options,
             channel_credentials,
             insecure,
@@ -776,6 +835,33 @@ class RwManager:
             target,
             '/rwmanager.RwManager/RevokeUserSubscription',
             rwmanager__pb2.RevokeUserSubscriptionRequest.SerializeToString,
+            rwmanager__pb2.UserResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ResetUserTraffic(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/rwmanager.RwManager/ResetUserTraffic',
+            rwmanager__pb2.ResetUserTrafficRequest.SerializeToString,
             rwmanager__pb2.UserResponse.FromString,
             options,
             channel_credentials,
